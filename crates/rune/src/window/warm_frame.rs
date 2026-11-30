@@ -32,6 +32,7 @@ pub(in crate::window) fn warm_frame(gpu: &Gpu, renderer: &mut Renderer, format: 
     renderer.prepare_ui(&gpu.device, &gpu.queue, &mut atlas, instances, size);
     renderer.draw(&mut enc, &view, [0.0; 4]);
     renderer.submit(&gpu.queue, enc);
+    renderer.forget_atlas_upload();
     rune_gpu::health::poll(&gpu.device, wgpu::PollType::wait_indefinitely()).ok();
     target.destroy();
     rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();

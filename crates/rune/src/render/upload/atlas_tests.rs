@@ -100,6 +100,31 @@ fn a_first_upload_sends_every_placed_row_at_full_width() {
     );
 }
 
+/// A renderer warmed on an empty atlas (`window::warm_frame`) still sends every placed row of the
+/// real atlas at its first prepare: a CPU-filled atlas's masks reach the GPU after a hand-over.
+#[test]
+fn a_warm_frame_on_an_empty_atlas_leaves_the_real_first_upload_whole() {
+    let Some(gpu) = Gpu::test_headless_or_noop() else { return };
+    let (device, queue) = (&gpu.device, &gpu.queue);
+    let mut renderer = Renderer::new(device, OFFSCREEN_FORMAT);
+    renderer.prepare(device, queue, &mut crate::text::Atlas::new(), &[], SIZE);
+    renderer.forget_atlas_upload();
+    let before = renderer.uploads.stats().bytes;
+    let mut text = TextSystem::default();
+    text.begin_frame();
+    assert!(text.icon_quad(&ICON, 100, [0.0, 0.0]).is_some());
+    // What `cpu_boot` leaves: texels it filled outside the rectangles the atlas tracked.
+    text.atlas.data[50 * ATLAS_SIZE as usize + 500] = 231;
+    text.atlas.dirty = None;
+    renderer.prepare(device, queue, &mut text.atlas, &[], SIZE);
+    let rows = text.atlas.page_rows(0);
+    let uploaded = renderer.uploads.stats().bytes - before;
+    assert!(
+        uploaded >= u64::from(rows) * u64::from(ATLAS_SIZE),
+        "the first real upload after a warm frame takes every placed row ({rows} rows, {uploaded} bytes)",
+    );
+}
+
 /// The first page grows while the second holds a tall icon: only page 0's rows go up again, page
 /// 0's icon comes back with them, and page 1's texels are the ones it uploaded before.
 #[test]

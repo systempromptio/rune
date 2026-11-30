@@ -357,6 +357,15 @@ impl Renderer {
 
     /// The default UI pass draws the root into one known target. Its float intermediate layers
     /// have their own projection and keep their source precision in the shader.
+    /// The atlas the next prepare sees is not the one this renderer uploaded: its first upload
+    /// sends every placed row again. A warm frame (`window::warm_frame`) prepares against an empty
+    /// atlas; without this the hand-over frame's real atlas would count as uploaded, and every
+    /// mask the CPU renderer filled would stay out of the GPU's texture (glyphs missing after a
+    /// CPU-to-GPU hand-over).
+    pub(crate) fn forget_atlas_upload(&mut self) {
+        self.uploads.atlas_uploaded = false;
+    }
+
     pub(crate) fn prepare_ui(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, atlas: &mut Atlas,
         instances: &[Instance], viewport: (u32, u32)) {
         let bytes = self.srgb_blend && matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm);
@@ -379,10 +388,13 @@ impl Renderer {
         }
         // A fresh renderer's textures hold nothing yet, so every placed row goes up, at full
         // width: an atlas a CPU painter filled (`cpu_boot`) keeps its masks' texels outside the
-        // rectangles this atlas tracked for its own writes.
+        // rectangles this atlas tracked for its own writes. Every outline record goes up too: a
+        // mask the row upload sends back to pending is filled from them, and an earlier renderer
+        // may have taken the store's dirty rows.
         if !self.uploads.atlas_uploaded {
             self.uploads.atlas_uploaded = true;
             atlas.widen_dirty_rows();
+            atlas.outlines.invalidate();
         }
         let atlas_work = crate::frame::stage::active()
             && (atlas.dirty.is_some()
