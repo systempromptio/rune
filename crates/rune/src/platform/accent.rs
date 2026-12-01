@@ -1,5 +1,7 @@
 //! The user's accent colour and keyboard focus ring colour. macOS reads `controlAccentColor` and
-//! `keyboardFocusIndicatorColor` and follows changes; other platforms use macOS's default blue.
+//! `keyboardFocusIndicatorColor` and follows changes; Windows reads the Settings app's accent
+//! palette (`HKCU\...\Explorer\Accent\AccentPalette`, else `DWM\AccentColor`) and follows
+//! `UISettings.ColorValuesChanged`; other platforms use macOS's default blue.
 
 use crate::Color;
 
@@ -53,12 +55,79 @@ impl Default for SystemAccent {
 
 /// The user's accent and focus ring colours. On macOS, the accent picked in System Settings
 /// (`NSColor.controlAccentColor` and `keyboardFocusIndicatorColor`), read on the main thread
-/// and kept up to date while a window is open; elsewhere [`SystemAccent::DEFAULT`].
+/// and kept up to date while a window is open; on Windows, the accent picked in Settings >
+/// Personalization > Colors (see [`from_windows_palette`]); elsewhere [`SystemAccent::DEFAULT`].
 pub fn system_accent() -> SystemAccent {
     #[cfg(target_os = "macos")]
     return mac::current();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "windows", not(test)))]
+    return win::current();
+    #[cfg(not(any(target_os = "macos", all(target_os = "windows", not(test)))))]
     SystemAccent::DEFAULT
+}
+
+/// The ground a dark appearance draws the accent on (Windows 11's dark `#202020`), and the
+/// contrast an accent keeps against its ground (WCAG 2 non-text, 3:1).
+#[cfg(any(test, target_os = "windows"))]
+const DARK_GROUND: Color = Color { r: 0.014_444, g: 0.014_444, b: 0.014_444, a: 1.0 };
+#[cfg(any(test, target_os = "windows"))]
+const MIN_CONTRAST: f32 = 3.0;
+
+/// An opaque colour from 8-bit sRGB.
+#[cfg(any(test, target_os = "windows"))]
+fn rgb8(r: u8, g: u8, b: u8) -> Color {
+    let d = |v: u8| crate::color::srgb_decode(v as f32 / 255.0);
+    Color { r: d(r), g: d(g), b: d(b), a: 1.0 }
+}
+
+/// `HKCU\Software\Microsoft\Windows\DWM\AccentColor`, a DWORD in `0xAABBGGRR` order, as an
+/// opaque colour (DWM's alpha byte is not the accent's opacity).
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn from_windows_dword(dword: u32) -> Color {
+    let [r, g, b, _] = dword.to_le_bytes();
+    rgb8(r, g, b)
+}
+
+/// WCAG 2 contrast ratio of two opaque linear colours.
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// `accent` moved in OKLab lightness, keeping its hue and chroma, until it keeps
+/// [`MIN_CONTRAST`] on `ground`: lighter on a dark ground, darker on a light one.
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn with_contrast(accent: Color, ground: Color) -> Color {
+    let step = if ground.luminance() < 0.18 { 0.01 } else { -0.01 };
+    let [mut l, a, b, alpha] = accent.to_oklab();
+    let mut out = accent;
+    while contrast(out, ground) < MIN_CONTRAST && (0.0..=1.0).contains(&(l + step)) {
+        l += step;
+        out = Color::from_oklab([l, a, b, alpha]);
+    }
+    out
+}
+
+/// One Windows accent for both appearances, as the Settings app's palette would shade it: the
+/// accent itself on light (darkened only if it falls under 3:1 on white), and on dark lifted
+/// 0.2 in OKLab lightness (about where the palette's `AccentLight2` sits) and kept at 3:1.
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn from_windows_accent(accent: Color) -> SystemAccent {
+    let [l, a, b, alpha] = accent.to_oklab();
+    SystemAccent::new(with_contrast(accent, Color::WHITE), with_contrast(Color::from_oklab([(l + 0.2).min(1.0), a, b, alpha]), DARK_GROUND))
+}
+
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent\AccentPalette`: eight
+/// RGBA swatches, `AccentLight3, Light2, Light1, Accent, AccentDark1, Dark2, Dark3` and one
+/// unused, the shades `UISettings.GetColorValue` returns. Light uses `Accent` (or `AccentDark1`
+/// under 3:1 on white), dark uses `AccentLight2` as WinUI does, each kept at 3:1 on its ground.
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn from_windows_palette(bytes: &[u8]) -> Option<SystemAccent> {
+    let swatch = |i: usize| bytes.get(i * 4..i * 4 + 3).map(|c| rgb8(c[0], c[1], c[2]));
+    let (light2, accent, dark1) = (swatch(1)?, swatch(3)?, swatch(4)?);
+    let light = if contrast(accent, Color::WHITE) >= MIN_CONTRAST { accent } else { with_contrast(dark1, Color::WHITE) };
+    Some(SystemAccent::new(light, with_contrast(light2, DARK_GROUND)))
 }
 
 /// Starts following accent changes (`NSSystemColorsDidChangeNotification`), once per process:
@@ -68,6 +137,53 @@ pub fn system_accent() -> SystemAccent {
 pub(crate) fn watch() {
     #[cfg(target_os = "macos")]
     mac::watch();
+    #[cfg(target_os = "windows")]
+    win::watch();
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+mod win {
+    use super::{SystemAccent, from_windows_accent, from_windows_dword, from_windows_palette};
+    use std::sync::{Mutex, OnceLock};
+    use windows::UI::ViewManagement::UISettings;
+
+    static CURRENT: Mutex<Option<SystemAccent>> = Mutex::new(None);
+    /// Keeps `UISettings` alive for the process so its `ColorValuesChanged` subscription stays.
+    static UI_SETTINGS: OnceLock<UISettings> = OnceLock::new();
+    static WATCH_STARTED: OnceLock<()> = OnceLock::new();
+
+    pub(super) fn current() -> SystemAccent {
+        *CURRENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(read)
+    }
+
+    fn read() -> SystemAccent {
+        let user = windows_registry::CURRENT_USER;
+        let palette = user.open("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent").and_then(|k| k.get_value("AccentPalette"));
+        if let Some(accent) = palette.ok().and_then(|v| from_windows_palette(&v)) { return accent; }
+        user.open("Software\\Microsoft\\Windows\\DWM").and_then(|k| k.get_u32("AccentColor"))
+            .map_or(SystemAccent::DEFAULT, |dword| from_windows_accent(from_windows_dword(dword)))
+    }
+
+    /// Follows `UISettings.ColorValuesChanged` (raised with `WM_SETTINGCHANGE` "ImmersiveColorSet"):
+    /// each change rereads the accent and redraws every window, which hands it to its runtime.
+    /// Subscribes off the UI thread, as `text_scale` does, so launch never waits on WinRT.
+    pub(super) fn watch() {
+        WATCH_STARTED.get_or_init(|| {
+            std::thread::Builder::new().name("rune-accent".into()).spawn(subscribe).ok();
+        });
+    }
+
+    fn subscribe() {
+        use windows::{Foundation::TypedEventHandler, core::IInspectable};
+        let Ok(settings) = UISettings::new() else { return };
+        let handler = TypedEventHandler::<UISettings, IInspectable>::new(|_, _| {
+            let accent = read();
+            let changed = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).replace(accent) != Some(accent);
+            if changed { crate::platform::text_scale::redraw_followed(); }
+            Ok(())
+        });
+        if settings.ColorValuesChanged(&handler).is_ok() { UI_SETTINGS.set(settings).ok(); }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -173,5 +289,40 @@ mod tests {
         let a = SystemAccent::DEFAULT;
         assert_eq!((a.accent(false).hex(), a.accent(true).hex()), ("#007affff".into(), "#0a84ffff".into()));
         assert_eq!((a.focus(false).hex(), a.focus(true).hex()), ("#007aff80".into(), "#0a84ff80".into()));
+    }
+
+    #[test]
+    fn a_dwm_accent_dword_is_aabbggrr() {
+        assert_eq!(from_windows_dword(0xffd7_7800).hex(), "#0078d7ff");
+        assert_eq!(from_windows_dword(0x0011_2233).hex(), "#332211ff");
+    }
+
+    #[test]
+    fn a_windows_accent_keeps_three_to_one_on_its_ground() {
+        for dword in [0xffd7_7800, 0xff00_b7c3, 0xff00_ccff, 0xff23_1188, 0xff10_1010, 0xffff_ffff] {
+            let a = from_windows_accent(from_windows_dword(dword));
+            assert!(contrast(a.accent(false), Color::WHITE) >= MIN_CONTRAST, "{dword:x} light {}", a.accent(false).hex());
+            assert!(contrast(a.accent(true), DARK_GROUND) >= MIN_CONTRAST, "{dword:x} dark {}", a.accent(true).hex());
+            assert_eq!(a.focus(true).a, 0.5);
+        }
+        // Windows' default blue already passes on white and is left alone there; on dark it is lifted.
+        let blue = from_windows_accent(from_windows_dword(0xffd7_7800));
+        assert_eq!(blue.accent(false).hex(), "#0078d7ff");
+        assert!(blue.accent(true).luminance() > blue.accent(false).luminance());
+    }
+
+    #[test]
+    fn the_accent_palette_gives_light_the_accent_and_dark_accent_light2() {
+        // Windows' default blue palette, as the registry stores it.
+        let palette = [0x99, 0xeb, 0xff, 0x00, 0x4c, 0xc2, 0xff, 0x00, 0x00, 0x91, 0xf8, 0x00, 0x00, 0x78, 0xd4, 0x00,
+            0x00, 0x5a, 0x9e, 0x00, 0x00, 0x42, 0x75, 0x00, 0x00, 0x26, 0x42, 0x00, 0xf7, 0x63, 0x0c, 0x00];
+        let a = from_windows_palette(&palette).unwrap();
+        assert_eq!((a.accent(false).hex(), a.accent(true).hex()), ("#0078d4ff".into(), "#4cc2ffff".into()));
+        assert_eq!(a.focus(false).hex(), "#0078d480");
+        assert_eq!(from_windows_palette(&palette[..12]), None);
+        // A pale accent falls back to AccentDark1, kept at 3:1 on white.
+        let mut pale = palette;
+        pale[12..15].copy_from_slice(&[0xff, 0xf1, 0x00]);
+        assert!(contrast(from_windows_palette(&pale).unwrap().accent(false), Color::WHITE) >= MIN_CONTRAST);
     }
 }

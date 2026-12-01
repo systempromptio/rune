@@ -125,6 +125,10 @@ pub(crate) fn follow_waker(waker: crate::Waker) {
 #[cfg(target_os = "windows")]
 fn platform_current() -> f32 { win::current() }
 
+/// Redraws every window `follow` registered (each window's host rereads its system settings).
+#[cfg(target_os = "windows")]
+pub(crate) fn redraw_followed() { win::redraw_windows() }
+
 #[cfg(target_os = "windows")]
 fn platform_cached() -> f32 { win::cached() }
 
@@ -196,7 +200,7 @@ mod win {
         if bits == 0 { DEFAULT } else { f32::from_bits(bits) }
     }
 
-    fn redraw_windows() {
+    pub(super) fn redraw_windows() {
         let live: Vec<_> = {
             let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
             windows.retain(|w| w.strong_count() > 0);
