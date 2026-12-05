@@ -21,8 +21,14 @@ impl RuntimeCore {
         let app_first = self.kbd.focus.path().is_none();
         // Return and Escape that reach a field mid-composition belong to the input method: they
         // confirm or cancel it, and submit, blur and press nothing.
-        let composing = self.composing(app);
+        let mut composing = self.composing(app);
         if matches!(ev.key, crate::Key::Enter | crate::Key::Escape) && composing { return Handled; }
+        // Typed text that reaches a field mid-composition lands after the composed word: the
+        // composition is committed first, and the input method is told to drop its copy.
+        if composing && matches!(ev.key, crate::Key::Text(_)) {
+            self.finish_ime(app, one, true);
+            composing = self.composing(app);
+        }
         // The window's keymap, before anything that has focus (`App::on_key_capture`).
         if app.has_on_key_capture() && !composing && !app.playground_typing() {
             one.text_focused = self.focused_input().is_some() && !self.focused_input_read_only() && !self.focused_input_disabled();
@@ -753,6 +759,30 @@ impl RuntimeCore {
         {
             return None;
         }
+        Some((input.input_mode, input.single_line, input.edit.is_secure()))
+    }
+
+    /// Why the focused field cannot take soft-keyboard input now, by the first clause it fails
+    /// (`"no_access"`, `"read_only"`, `"disabled"` or a [`Self::focus_block`] name), or `None`
+    /// when it can or no field is focused.
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub(crate) fn focused_editor_block(&self) -> Option<&'static str> {
+        let input = self.focused_input()?;
+        if input.access.is_none() { return Some("no_access"); }
+        if self.focused_input_read_only() { return Some("read_only"); }
+        if self.focused_input_disabled() { return Some("disabled"); }
+        self.focused_index().and_then(|i| self.focus_block(i))
+    }
+
+    /// [`Self::focused_editable_input`], except that a focused field refused only for its
+    /// presentation (`"unsized"`: not laid out yet; `"transparent"`: an opacity at zero while
+    /// it fades) still counts: it keeps keyboard focus and takes keys, so the soft keyboard
+    /// stays with it.
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub(crate) fn focused_editable_input_held(&self) -> Option<(crate::InputMode, bool, bool)> {
+        if let Some(found) = self.focused_editable_input() { return Some(found); }
+        if !matches!(self.focused_editor_block(), Some("unsized" | "transparent")) { return None; }
+        let input = self.focused_input()?;
         Some((input.input_mode, input.single_line, input.edit.is_secure()))
     }
 

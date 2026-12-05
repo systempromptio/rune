@@ -110,7 +110,9 @@ impl RuntimeCore {
         let virtual_req = || self.commit.virtual_inputs.iter()
             .filter(|(_, i)| i.edit.focused)
             .map(|(p, i)| (p.as_str(), &i.edit));
-        // A newly requested text field wins; a focused control otherwise retains focus. Nothing
+        // A newly requested text field wins; a focused control otherwise retains focus. A focused
+        // text field keeps it while unsized or at zero opacity for a frame (a sheet fading in, a
+        // composer not laid out yet), so the soft keyboard stays with it. Nothing
         // inside an `El::inert` subtree or disabled by `El::disabled` takes or keeps it.
         let requested = (0..nodes.len())
             .filter(|&j| nodes[j].input.as_ref().is_some_and(|i| i.edit.focused)
@@ -132,7 +134,7 @@ impl RuntimeCore {
             .or_else(|| (!blurred).then(|| self.kbd.focus.owned().filter(|p| (0..nodes.len()).any(|j| &nodes[j].path == p
                 && (self.takes_focus(&nodes[j]) || (!nodes[j].focus.opt_out && nodes[j].input.as_ref().is_some_and(|i| i.edit.focused)))
                 && (node_sized(nodes, j) || nodes[j].input.is_some())
-                && node_visible(nodes, j)
+                && (node_visible(nodes, j) || nodes[j].input.is_some())
                 && !ancestor_disabled(nodes, j))
                 || self.commit.virtual_inputs.get(p).is_some_and(|i| i.edit.focused))).flatten())
             .or_else(|| (!blurred).then(|| requested.into_iter().next().or_else(|| virtual_req().min_by_key(|&(p, _)| p)).map(|(p, _)| p.to_owned())).flatten())

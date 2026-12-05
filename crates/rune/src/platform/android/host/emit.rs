@@ -149,6 +149,24 @@ impl Drop for AttachGuard<'_> {
     }
 }
 
+/// Names, on stderr (logcat tag `Rune`), the clause that refused the focused field when the
+/// keyboard is hidden under it or held over a presentation-only refusal (once per hold).
+fn log_ime_focus(had_ime: bool, editor: &crate::platform::android::editor::EditorSnapshot) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HOLDING: AtomicBool = AtomicBool::new(false);
+    let clause = editor.blocked.unwrap_or("no_focused_editor");
+    if editor.held {
+        if !HOLDING.swap(true, Ordering::Relaxed) {
+            eprintln!("rune: debug: ime held: focused field {clause}");
+        }
+        return;
+    }
+    HOLDING.store(false, Ordering::Relaxed);
+    if had_ime && editor.config.is_none() {
+        eprintln!("rune: debug: ime hide: focused field {clause}");
+    }
+}
+
 pub(super) fn dispatch(
     env: *mut JNIEnv,
     view_obj: jobject,
@@ -322,6 +340,8 @@ pub(super) fn dispatch(
                         }
                         needs_redraw |= sel_frame;
                         let wake = selection_jni::merge_wake(outcome.wake_after_secs, host.selection.wake_after_secs(now));
+                        let had_ime = host.state.ime_editor.is_some();
+                        log_ime_focus(had_ime, &editor);
                         let follow = machine::step(
                             &mut host.state,
                             Event::FrameDone {

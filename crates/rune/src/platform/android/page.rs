@@ -350,7 +350,12 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
         let Some(rt) = &mut self.rt else {
             return false;
         };
-        input::apply_text_input(rt.core_mut(), action)
+        let key = matches!(action, TextInputAction::KeyDown { .. });
+        let applied = input::apply_text_input(rt.core_mut(), action);
+        if key && applied {
+            self.ime_window.clear();
+        }
+        applied
     }
 
     #[cfg(target_os = "android")]

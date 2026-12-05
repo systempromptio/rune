@@ -54,6 +54,12 @@ pub(crate) struct EditorSnapshot {
     /// Whether a finger tap landed on an editable text field since the previous frame, so the
     /// host can re-show a keyboard hidden by Back while the field kept focus.
     pub(crate) field_tap: bool,
+    /// The clause a focused field fails, by name, when it cannot take soft-keyboard input
+    /// (`RuntimeCore::focused_editor_block`).
+    pub(crate) blocked: Option<&'static str>,
+    /// Whether `config` is kept for a focused field refused only for its presentation (unsized
+    /// or transparent for a frame), rather than hiding the keyboard under the person's finger.
+    pub(crate) held: bool,
 }
 
 /// Maps Rune's `InputMode`, `single_line`, and `El::secure` state to Android's
@@ -134,15 +140,33 @@ pub(crate) fn active_editor_config(rt: &RuntimeCore) -> Option<EditorConfig> {
     rt.ime_area.map(|_| EditorConfig::default_multiline())
 }
 
+/// [`active_editor_config`] that also keeps the keyboard for a focused field refused only for
+/// its presentation (`RuntimeCore::focused_editable_input_held`); the flag says it was held.
+fn held_editor_config(rt: &RuntimeCore) -> (Option<EditorConfig>, bool) {
+    if let Some(config) = active_editor_config(rt) {
+        return (Some(config), false);
+    }
+    match rt.focused_editable_input_held() {
+        Some((mode, single_line, secure)) => {
+            let config = editor_config(mode, single_line, secure);
+            (config, config.is_some())
+        }
+        None => (None, false),
+    }
+}
+
 /// Samples the current Android soft-keyboard configuration and consumes pending `ime_reset` and
 /// `take_field_tap` flags from `rt`.
 pub(crate) fn sample_editor(rt: &mut RuntimeCore) -> EditorSnapshot {
     let reset = std::mem::take(&mut rt.edit.ime_reset);
     let field_tap = rt.take_field_tap();
-    let config = active_editor_config(rt);
+    let (config, held) = held_editor_config(rt);
+    let blocked = rt.focused_editor_block();
     EditorSnapshot {
         config,
         reset,
         field_tap,
+        blocked,
+        held,
     }
 }
