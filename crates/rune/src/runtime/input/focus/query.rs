@@ -206,6 +206,21 @@ impl RuntimeCore {
             && !ancestor_disabled(&self.tree.nodes, i)
     }
 
+    /// The first clause of [`Self::can_focus`] node `i` fails, by name, or `None` when it can
+    /// take focus. `"unsized"` and `"transparent"` are the presentation clauses (a box not laid
+    /// out yet, an opacity at zero mid-transition); every other name is a structural refusal.
+    pub(crate) fn focus_block(&self, i: usize) -> Option<&'static str> {
+        let nodes = &self.tree.nodes;
+        if !self.locally_focusable(&nodes[i]) { return Some("not_focusable"); }
+        if ancestor_disabled(nodes, i) { return Some("ancestor_disabled"); }
+        if std::iter::successors(Some(i), |&p| nodes[p].parent).any(|p| nodes[p].inert) { return Some("inert"); }
+        if !self.modal_member(i) { return Some("behind_modal"); }
+        if self.subtree_exiting(i) { return Some("exiting"); }
+        if !node_sized(nodes, i) { return Some("unsized"); }
+        if !node_visible(nodes, i) { return Some("transparent"); }
+        None
+    }
+
     /// Whether `i` can take focus once any modal covering it closes (same as [`Self::can_focus`]
     /// without the active modal's membership check).
     pub(in crate::runtime::input) fn can_focus_unblocked(&self, i: usize) -> bool {

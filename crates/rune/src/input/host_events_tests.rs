@@ -556,6 +556,44 @@ fn hide_reset_cancels_drag_commits_ime_releases_keys_and_clears_host_state() {
 }
 
 #[test]
+fn typed_text_during_a_composition_commits_the_composition_first() {
+    #[derive(Default)]
+    struct S { edit: crate::TextEdit }
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        crate::col().size(200.0, 120.0)
+            .child(crate::text_input(&s.edit, crate::TextStyle::new(14.0, 400.0))
+                .key("field").size(160.0, 40.0).on_edit(|s: &mut S| &mut s.edit))
+    }
+    let mut rt = Runtime::new(S { edit: crate::TextEdit::new("third ") }, view, (200.0, 120.0), Env::default());
+    rt.frame(0.0);
+    let (fx, fy) = rt.find("field").unwrap();
+    rt.pointer_down(fx, fy);
+    rt.pointer_up(fx, fy);
+    rt.frame(0.0);
+    rt.key(crate::KeyEvent::from(crate::Key::End));
+    rt.frame(0.0);
+    let _ = ime_sync_state(rt.core_mut());
+
+    ime_core(rt.core_mut(), None, Ime::Preedit("quad".into(), Some((4, 4)), Vec::new()));
+    rt.frame(0.0);
+    assert_eq!(rt.state.edit.preedit().map(|(s, _)| s), Some("quad"));
+
+    rt.key(crate::KeyEvent { key: crate::Key::Text("!".into()), mods: crate::Mods::default() });
+    rt.frame(0.0);
+    assert_eq!(rt.state.edit.text, "third quad!");
+    assert_eq!(rt.state.edit.preedit(), None);
+    let (reset, _) = ime_sync_state(rt.core_mut());
+    assert!(reset, "the input method is told to drop the composition it still holds");
+
+    // The next composition starts after the committed text, and a key after it lands in order.
+    ime_core(rt.core_mut(), None, Ime::Preedit(":x".into(), Some((2, 2)), Vec::new()));
+    rt.frame(0.0);
+    rt.key(crate::KeyEvent { key: crate::Key::Text("]".into()), mods: crate::Mods::default() });
+    rt.frame(0.0);
+    assert_eq!(rt.state.edit.text, "third quad!:x]");
+}
+
+#[test]
 fn pointer_cancel_distinguishes_lost_capture_at_rest_from_active_capture_and_cancel() {
     #[derive(Default)]
     struct S { cancelled: usize }

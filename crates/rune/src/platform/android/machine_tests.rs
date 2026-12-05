@@ -923,3 +923,90 @@ fn touch_controls_defaults_true_replays_false_for_tv_and_dedups() {
         [Effect::SetTouchControls(true), Effect::ScheduleFrame],
     );
 }
+
+#[test]
+fn focused_field_keeps_keyboard_through_a_frame_at_zero_opacity_or_size() {
+    use super::editor::sample_editor;
+    use crate::{Cx, El, Env, Runtime, TextEdit, col, text_input};
+
+    #[derive(Default)]
+    struct App {
+        note: TextEdit,
+        faded: bool,
+        squeezed: bool,
+        gone: bool,
+    }
+    fn view(s: &App, _cx: &mut Cx<App>) -> El {
+        let field = text_input(&s.note, crate::tok::type_::BODY)
+            .key("note")
+            .label("Note")
+            .size(240.0, if s.squeezed { 0.0 } else { 44.0 })
+            .disabled(s.gone)
+            .on_edit(|s: &mut App| &mut s.note);
+        col().size(360.0, 800.0).instant_changes().child(col().key("sheet").opacity(if s.faded { 0.0 } else { 1.0 }).child(field))
+    }
+    fn frame_done(rt: &mut Runtime<App>, s: &mut State) -> Vec<Effect> {
+        let snap = sample_editor(rt.core_mut());
+        run(s, Event::FrameDone {
+            animating: false,
+            wake_after_secs: None,
+            editor: snap.config,
+            ime_restart: snap.reset,
+            field_tap: snap.field_tap,
+        })
+    }
+
+    let mut s = State::default();
+    let _ = run(&mut s, Event::Resumed);
+    let _ = run(&mut s, Event::SurfaceCreated { width_px: 1080, height_px: 2400, scale: 3.0, dark: false });
+    let _ = run(&mut s, Event::Frame);
+    let mut rt = Runtime::new(App::default(), view, (360.0, 800.0), Env::new(true, 3.0));
+    rt.frame(0.0);
+    let (x, y) = rt.find("note").expect("field present");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    let e = frame_done(&mut rt, &mut s);
+    assert!(matches!(e.as_slice(), [Effect::SetIme { editor: Some(_), restart: true }]), "{e:?}");
+
+    // A frame not laid out: the keyboard stays, nothing restarts.
+    for (faded, squeezed, clause) in [(true, false, "transparent"), (false, true, "unsized")] {
+        rt.state.faded = faded;
+        rt.state.squeezed = squeezed;
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        assert!(rt.has_focus(), "{clause}: the field keeps keyboard focus");
+        assert_eq!(rt.core().focused_editor_block(), Some(clause));
+        let snap = sample_editor(rt.core_mut());
+        assert!(snap.held && snap.config.is_some() && snap.blocked == Some(clause));
+        let e = run(&mut s, Event::FrameDone {
+            animating: false,
+            wake_after_secs: None,
+            editor: snap.config,
+            ime_restart: snap.reset,
+            field_tap: snap.field_tap,
+        });
+        assert!(e.is_empty(), "{clause}: {e:?}");
+        rt.state.faded = false;
+        rt.state.squeezed = false;
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        assert!(frame_done(&mut rt, &mut s).is_empty(), "{clause}: no restart on the frame after");
+    }
+
+    // A structural refusal still hides the keyboard, naming its clause.
+    rt.state.gone = true;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let snap = sample_editor(rt.core_mut());
+    assert!(!snap.held && snap.config.is_none());
+    assert!(!rt.has_focus() || snap.blocked.is_some(), "a disabled field gives up focus or names its clause");
+    let e = run(&mut s, Event::FrameDone {
+        animating: false,
+        wake_after_secs: None,
+        editor: snap.config,
+        ime_restart: snap.reset,
+        field_tap: snap.field_tap,
+    });
+    assert_eq!(e, [Effect::SetIme { editor: None, restart: true }]);
+}

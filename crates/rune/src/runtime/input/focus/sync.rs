@@ -320,8 +320,9 @@ impl RuntimeCore {
         let newly_requested = |p: &str, edit: &crate::edit::TextEdit| {
             !self.kbd.focus.is(p) && !was_focused(edit, p)
         };
-        // A newly requested text field wins; a focused control otherwise retains focus. Nothing
-        // inside an `El::inert` subtree or disabled by `El::disabled` takes or keeps it.
+        // A newly requested text field wins; a focused control otherwise retains focus. A focused
+        // text field keeps it while unsized or at zero opacity for a frame (a sheet fading in, a
+        // composer not laid out yet), so the soft keyboard stays with it. Nothing inside an `El::inert` subtree or disabled by `El::disabled` takes or keeps it.
         // Collect both the first newly requested field (stopping immediately) and the first
         // focused field overall in a single pass over `new_inputs`.
         let mut first_newly_requested: Option<&str> = None;
@@ -365,7 +366,7 @@ impl RuntimeCore {
                 any_node_at_path(&self.tree.path_ids, &self.tree.node_index, nodes, p, |j, n| {
                     (self.takes_focus(n) || (!n.focus.disabled && !n.focus.opt_out && n.input.as_ref().is_some_and(|i| i.edit.focused)))
                         && (node_sized(nodes, j) || n.input.is_some())
-                        && node_visible(nodes, j)
+                        && (node_visible(nodes, j) || n.input.is_some())
                         && !ancestor_disabled(nodes, j)
                 }) || self.commit.virtual_inputs.get(p).is_some_and(|i| i.edit.focused)
             })).flatten().map(|p| (p, false)))

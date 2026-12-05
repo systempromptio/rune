@@ -425,6 +425,7 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
         let Some(rt) = &mut self.rt else {
             return false;
         };
+        let key = matches!(action, TextInputAction::KeyDown { .. });
         let mut action = Some(action);
         let mut accepted = false;
         rt.with_driver(&mut |core, app| {
@@ -432,6 +433,9 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
                 accepted = input::apply_text_input_with_driver(core, app, action);
             }
         });
+        if key && accepted {
+            self.ime_window.clear();
+        }
         accepted
     }
 
