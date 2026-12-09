@@ -213,7 +213,7 @@ impl RuntimeCore {
         let nodes = &self.tree.nodes;
         if !self.locally_focusable(&nodes[i]) { return Some("not_focusable"); }
         if ancestor_disabled(nodes, i) { return Some("ancestor_disabled"); }
-        if std::iter::successors(Some(i), |&p| nodes[p].parent).any(|p| nodes[p].inert) { return Some("inert"); }
+        if std::iter::successors(Some(i), |&p| nodes[p].parent()).any(|p| nodes[p].inert) { return Some("inert"); }
         if !self.modal_member(i) { return Some("behind_modal"); }
         if self.subtree_exiting(i) { return Some("exiting"); }
         if !node_sized(nodes, i) { return Some("unsized"); }
